@@ -107,7 +107,14 @@ def ai(prompt: str, json_mode: bool = False) -> str:
 
 
 def show_error(exc: Exception):
-    if getattr(exc, "transient", False):
+    if getattr(exc, "model_unavailable", False):
+        st.error(
+            "The selected Gemini model is not available for your API key (it may have been retired). "
+            "Open the sidebar and set Model to `gemini-3.5-flash-lite` or another current model."
+        )
+        with st.expander("Technical details"):
+            st.code(str(exc))
+    elif getattr(exc, "transient", False):
         st.error(
             "Google's Gemini servers are busy right now (temporary). The app already retried and tried the "
             "backup model. Wait a minute and try again."
