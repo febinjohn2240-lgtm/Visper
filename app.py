@@ -1,297 +1,507 @@
 from __future__ import annotations
 
+import json
 import os
-import shutil
-import subprocess
+import random
 import time
-from datetime import datetime
 
 import streamlit as st
 from google import genai
 from google.genai import types
-from openai import OpenAI
+from pypdf import PdfReader
 
-APP_TITLE = "Visper"
-APP_VERSION = "v4.0"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+APP_TITLE = "My PSC"
+APP_VERSION = "v1.0"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
 
-TOPICS = [
-    "Essential tools and shell usage", "Files, directories, links, and permissions",
-    "Users, groups, and sudo", "dnf, packages, and repositories",
-    "systemd services and targets", "Disks, filesystems, and LVM",
-    "Networking and NetworkManager", "firewalld", "SELinux",
-    "cron and at scheduling", "Logs and journalctl", "Boot process and GRUB",
-    "Process management", "Archives and file transfer", "NFS and autofs",
-    "Shell scripting", "Podman and containers",
+EXAM_TYPES = [
+    "Normal PSC — Prelims",
+    "Normal PSC — Mains",
+    "Assistant PSC — Prelims",
+    "Assistant PSC — Mains",
 ]
 
-SYSTEM_PROMPT = """You are Visper v4.0, a practical RHEL 9 and RHCSA mentor.
-Keep answers concise, readable, and example-first. For command explanations use:
-Purpose (brief), Syntax, Example, What each part does, Verification, and one memory tip.
-Do not add long introductions or unnecessary sections.
-Never claim to execute commands or inspect the user's system. Never invent output.
-Start troubleshooting with read-only diagnostics. Clearly label commands that change
-system state and explain important risks. Flag RHEL-version differences.
-Exam practice must be original RHCSA-style practice, not claimed official questions.
-Assess answers fairly and explain the score, correct points, omissions, ideal approach,
-verification, and one improvement tip.
+SUBJECTS = [
+    "Random",
+    "Current Affairs",
+    "History",
+    "Geography",
+    "Malayalam",
+    "English",
+    "Computer",
+]
+
+SYSTEM_PROMPT = """
+You are My PSC, a Kerala PSC exam preparation mentor.
+
+IMPORTANT:
+- All questions, options, answers, explanations, and learning content must be in Malayalam.
+- The app interface is in English.
+- Create exactly four options: A, B, C, D.
+- Provide exactly one correct answer.
+- Keep explanations concise, accurate, and useful for revision.
+- Match the selected PSC exam category and subject.
+- Do not claim generated questions are official previous-year questions.
+- Only treat a user-provided paper as a previous-year source.
+- Do not claim future questions are guaranteed. Predictions are only syllabus- and pattern-based guidance.
+- If a syllabus is supplied, base questions on its content.
+- Return valid JSON only when JSON is requested.
 """
 
-def secret(name: str) -> str | None:
+def get_secret(name: str) -> str | None:
     try:
         value = st.secrets.get(name)
     except Exception:
         value = None
     return value or os.getenv(name)
 
-def call_model(provider: str, prompt: str, system: str = SYSTEM_PROMPT) -> str:
-    if provider == "Gemini":
-        key = secret("GEMINI_API_KEY")
-        if not key:
-            raise RuntimeError("GEMINI_API_KEY is missing from Streamlit Secrets.")
-        client = genai.Client(api_key=key)
-        result = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(system_instruction=system, temperature=0.3),
+
+def call_gemini(prompt: str, system: str = SYSTEM_PROMPT) -> str:
+    key = get_secret("GEMINI_API_KEY")
+    if not key:
+        raise RuntimeError(
+            "GEMINI_API_KEY is missing. Add it in Streamlit Settings → Secrets."
         )
-        answer = getattr(result, "text", None)
-    else:
-        key = secret("OPENAI_API_KEY")
-        if not key:
-            raise RuntimeError("OPENAI_API_KEY is missing from Streamlit Secrets.")
-        client = OpenAI(api_key=key)
-        result = client.responses.create(
-            model=OPENAI_MODEL,
-            instructions=system,
-            input=prompt,
-        )
-        answer = result.output_text
+
+    client = genai.Client(api_key=key)
+    result = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system,
+            temperature=0.5,
+        ),
+    )
+
+    answer = getattr(result, "text", None)
     if not answer:
-        raise RuntimeError("The selected model returned an empty response.")
+        raise RuntimeError("Gemini returned an empty response.")
     return answer
 
-def provider_status() -> str:
-    return f"Gemini: {'ready' if secret('GEMINI_API_KEY') else 'key missing'} · OpenAI: {'ready' if secret('OPENAI_API_KEY') else 'key missing'}"
 
-def safe_local_man(command: str) -> str | None:
-    """Try a local man page, only for a simple command name."""
-    command = command.strip()
-    if not command or not command.replace("-", "").replace("_", "").isalnum():
-        return None
-    man_bin = shutil.which("man")
-    if not man_bin:
-        return None
-    try:
-        completed = subprocess.run(
-            [man_bin, command],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-            env={**os.environ, "MANPAGER": "cat", "PAGER": "cat"},
+def extract_json(text: str) -> dict:
+    """Parse JSON even if the model wraps it in markdown fences."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[1]
+        cleaned = cleaned.rsplit("```", 1)[0].strip()
+    return json.loads(cleaned)
+
+
+def extract_pdf_text(uploaded_file) -> str:
+    reader = PdfReader(uploaded_file)
+    pages = []
+    for page in reader.pages:
+        pages.append(page.extract_text() or "")
+    return "\n".join(pages).strip()
+
+
+def build_question_prompt(exam_type: str, subject: str, syllabus: str = "") -> str:
+    selected_subject = (
+        random.choice(SUBJECTS[1:]) if subject == "Random" else subject
+    )
+
+    syllabus_context = ""
+    if syllabus.strip():
+        syllabus_context = (
+            "\nUse the following user-provided syllabus as the main source. "
+            "Stay within its topics:\n"
+            + syllabus[:16000]
         )
-        output = (completed.stdout or completed.stderr).strip()
-        return output[:18000] if output else None
-    except (OSError, subprocess.TimeoutExpired):
-        return None
 
-st.set_page_config(page_title="Visper v4.0 | RHEL Mentor", page_icon="🐧", layout="wide")
+    return f"""
+Create ONE original Kerala PSC multiple-choice practice question.
 
-st.markdown("""
+Exam category: {exam_type}
+Selected subject: {selected_subject}
+
+Write the question, options, correct answer, and explanation in Malayalam.
+Use exactly four options named A, B, C, and D.
+The answer must be one letter only: A, B, C, or D.
+Do not reveal the answer before the user submits their choice.
+
+Also create 3 short related practice questions based on the same concept.
+For each related question, include its correct answer.
+
+Return valid JSON only, using this structure:
+{{
+  "subject": "{selected_subject}",
+  "question": "...",
+  "options": {{
+    "A": "...",
+    "B": "...",
+    "C": "...",
+    "D": "..."
+  }},
+  "answer": "A",
+  "explanation": "...",
+  "related": [
+    {{"question": "...", "answer": "..."}}
+  ]
+}}
+{syllabus_context}
+"""
+
+
+def get_question(exam_type: str, subject: str, syllabus: str = "") -> dict:
+    prompt = build_question_prompt(exam_type, subject, syllabus)
+    response = call_gemini(prompt)
+    data = extract_json(response)
+
+    required = ["question", "options", "answer", "explanation"]
+    if not all(key in data for key in required):
+        raise ValueError("Gemini returned an incomplete question.")
+    if not all(key in data["options"] for key in ["A", "B", "C", "D"]):
+        raise ValueError("The question does not contain four options.")
+    if data["answer"] not in ["A", "B", "C", "D"]:
+        raise ValueError("The answer key is invalid.")
+
+    return data
+
+
+def analyze_previous_paper(paper_text: str, syllabus: str = "") -> str:
+    prompt = f"""
+Analyze the user-provided Kerala PSC previous-year paper.
+
+Tasks:
+1. Summarize the subjects and question patterns found in the paper.
+2. Identify topics that appear repeatedly in the supplied paper.
+3. Suggest syllabus-based areas worth revising.
+4. Create 5 new practice MCQs in Malayalam with A-D options, answers, and brief explanations.
+5. Clearly label generated questions as NEW PRACTICE QUESTIONS.
+6. Do not claim that any question is certain to appear in a future exam.
+7. Do not invent previous-year questions or claim unsupported frequency statistics.
+
+User-provided paper:
+{paper_text[:18000]}
+
+Syllabus, if supplied:
+{syllabus[:10000]}
+"""
+    return call_gemini(prompt)
+
+
+st.set_page_config(
+    page_title=f"{APP_TITLE} | PSC Practice",
+    page_icon="📘",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+st.markdown(
+    """
 <style>
-.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"]{background:#000!important;color:#fff!important}
-[data-testid="stHeader"]{background:transparent}
-.block-container{max-width:1200px;padding-top:1.1rem}
-.visper-head{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;border:1px solid #333;background:#050505;border-radius:9px;padding:14px 18px;margin-bottom:16px}
-.visper-title{color:#a6e3b1;font-size:1.5rem;font-weight:700}
-.visper-sub{color:#bbb;font-size:.9rem}
-.stMarkdown,.stMarkdown p,.stMarkdown li,.stChatMessage,[data-testid="stChatMessage"] p{color:#fff!important}
-.stChatMessage{border:1px solid #333;border-radius:10px;background:#080808}
-textarea,input,[data-testid="stChatInput"] textarea{background:#000!important;color:#fff!important;caret-color:#fff!important;border:1px solid #555!important;font-family:ui-monospace,SFMono-Regular,Consolas,monospace!important}
-textarea::placeholder,input::placeholder{color:#bbb!important;opacity:1!important}
-[data-testid="stCodeBlock"],[data-testid="stCodeBlock"] pre,[data-testid="stCodeBlock"] code,pre,code{background:#000!important;color:#fff!important}
-[data-testid="stCodeBlock"] pre{border:1px solid #333!important;border-radius:8px!important;padding:14px!important}
-.stButton button,.stFormSubmitButton button{background:#111!important;color:#fff!important;border:1px solid #555!important}
-[data-testid="stTabs"] button{color:#fff!important}
+.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"] {
+    background:#101318 !important;
+    color:#F2F4F8 !important;
+}
+[data-testid="stHeader"] {background:transparent;}
+.block-container {max-width:1000px;padding-top:1.1rem;}
+.visper-head {
+    border:1px solid #343944;
+    background:linear-gradient(135deg,#151a23,#202735);
+    border-radius:14px;
+    padding:16px 20px;
+    margin-bottom:18px;
+}
+.visper-title {color:#d8e7ff;font-size:1.6rem;font-weight:750;}
+.visper-sub {color:#b8c3d4;font-size:.95rem;}
+.stMarkdown,.stMarkdown p,.stMarkdown li,
+[data-testid="stChatMessage"] p {color:#F2F4F8 !important;}
+textarea,input,[data-testid="stChatInput"] textarea {
+    background:#151a23 !important;color:#fff !important;
+    border:1px solid #515b6b !important;
+}
+.stButton button,.stFormSubmitButton button {
+    min-height:44px;border-radius:10px;
+}
+[data-testid="stTabs"] button {color:#fff !important;}
+div[data-testid="stAlert"] {border-radius:12px;}
 </style>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
-st.markdown(f"""
+st.markdown(
+    f"""
 <div class="visper-head">
- <div class="visper-title">🐧 VISPER / {APP_VERSION}</div>
- <div class="visper-sub">RHEL 9 · Linux terminal mentor · RHCSA practice</div>
+  <div class="visper-title">📘 {APP_TITLE} / {APP_VERSION}</div>
+  <div class="visper-sub">Kerala PSC · Malayalam practice · Gemini-powered</div>
 </div>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
 for key, default in {
-    "study_history": [], "exam_question": None, "exam_started": None,
-    "exam_topic": None, "exam_history": [], "exam_count": 0,
-    "exam_provider": "Gemini",
+    "current_question": None,
+    "question_started": None,
+    "attempt_history": [],
+    "question_number": 0,
+    "feedback": None,
+    "syllabus_text": "",
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default
 
+
 with st.sidebar:
-    st.markdown("### `visper@rhel:~`")
+    st.markdown("### My PSC")
     st.caption(APP_VERSION)
-    st.caption(provider_status())
     st.caption(f"Gemini model: `{GEMINI_MODEL}`")
-    st.caption(f"OpenAI model: `{OPENAI_MODEL}`")
-    with st.expander("RHCSA topic coverage"):
-        for topic in TOPICS:
-            st.write("• " + topic)
-    if st.button("Reset exam session", use_container_width=True):
-        for key, value in {"exam_question": None, "exam_started": None, "exam_topic": None,
-                           "exam_history": [], "exam_count": 0}.items():
-            st.session_state[key] = value
-        st.rerun()
-    if st.button("Clear study history", use_container_width=True):
-        st.session_state.study_history = []
+
+    with st.expander("Exam categories"):
+        for exam in EXAM_TYPES:
+            st.write("• " + exam)
+
+    if st.button("Reset current practice", use_container_width=True):
+        st.session_state.current_question = None
+        st.session_state.question_started = None
+        st.session_state.feedback = None
         st.rerun()
 
-study_tab, exam_tab, man_tab, troubleshoot_tab = st.tabs([
-    "01  STUDY & CODE", "02  RHCSA EXAM", "03  MANUAL (man)", "04  ERROR HELP"
-])
+    if st.button("Clear score history", use_container_width=True):
+        st.session_state.attempt_history = []
+        st.rerun()
 
-with study_tab:
-    st.subheader("Study & Code")
-    provider = st.selectbox("Model", ["Gemini", "OpenAI", "Compare both"], key="study_provider")
-    st.caption("Short explanations, syntax, a practical example, and how it works.")
-    for item in st.session_state.study_history:
-        with st.chat_message(item["role"], avatar="🐧" if item["role"] == "assistant" else "👤"):
-            st.markdown(item["content"])
-    with st.form("study_form", clear_on_submit=True):
-        study_question = st.text_area("Study request", placeholder="Example: Explain chmod and show a RHEL 9 example.", height=95)
-        study_submit = st.form_submit_button("Explain", use_container_width=True)
-    if study_submit and study_question.strip():
-        st.session_state.study_history.append({"role": "user", "content": study_question.strip()})
-        prompt = ("Explain this Linux/RHEL question in the concise format: purpose, syntax, example, "
-                  "brief breakdown, verification, and one memory tip. Include a realistic RHEL 9 example.\n\n"
-                  + study_question.strip())
-        with st.spinner("Visper is answering..."):
+
+practice_tab, paper_tab, progress_tab = st.tabs(
+    ["01  PSC PRACTICE", "02  PAPER & SYLLABUS", "03  SCORE & PROGRESS"]
+)
+
+
+with practice_tab:
+    st.subheader("PSC Practice")
+    st.caption("Choose an exam category and subject, then generate a question.")
+
+    exam_type = st.selectbox("Exam category", EXAM_TYPES)
+    subject = st.selectbox("Subject", SUBJECTS)
+
+    col1, col2 = st.columns([1, 1])
+    with col1:
+        if st.button("Generate question", type="primary", use_container_width=True):
             try:
-                if provider == "Compare both":
-                    gemini_answer = call_model("Gemini", prompt)
-                    openai_answer = call_model("OpenAI", prompt)
-                    answer = "### Gemini\n" + gemini_answer + "\n\n---\n\n### OpenAI\n" + openai_answer
-                else:
-                    answer = call_model(provider, prompt)
+                with st.spinner("Gemini is preparing a question..."):
+                    question_data = get_question(
+                        exam_type,
+                        subject,
+                        st.session_state.syllabus_text,
+                    )
+                st.session_state.current_question = question_data
+                st.session_state.question_started = time.time()
+                st.session_state.question_number += 1
+                st.session_state.feedback = None
+                st.rerun()
             except Exception as exc:
-                answer = f"**Request failed:** {exc}\n\nCheck the selected provider's API key, model access, quota, and app logs."
-        st.session_state.study_history.append({"role": "assistant", "content": answer})
-        st.rerun()
+                st.error(f"Could not generate a question: {exc}")
 
-with exam_tab:
-    st.subheader("RHCSA Exam Practice")
-    st.caption("Original RHCSA-style practice questions—not official or guaranteed exam questions.")
-    exam_provider = st.selectbox("Question and marking model", ["Gemini", "OpenAI"], key="exam_model")
-    topic = st.selectbox("Topic", ["Mixed topics"] + TOPICS, key="exam_topic_select")
-    if st.button("Start / Next question", type="primary", use_container_width=True):
-        chosen = topic if topic != "Mixed topics" else "a mixed selection from RHEL 9 RHCSA topics"
-        previous = [x["question"] for x in st.session_state.exam_history[-30:]]
-        prompt = (f"Create exactly one practical original RHEL 9 RHCSA-style task about {chosen}. "
-                  "Give only the scenario and task; do not reveal answer, hints, or rubric. Avoid repeating these prior questions: "
-                  + repr(previous))
-        with st.spinner("Generating a question..."):
+    with col2:
+        if st.button("Next random question", use_container_width=True):
             try:
-                st.session_state.exam_question = call_model(exam_provider, prompt)
-                st.session_state.exam_topic = chosen
-                st.session_state.exam_started = time.time()
-                st.session_state.exam_provider = exam_provider
-                st.session_state.exam_count += 1
+                with st.spinner("Preparing a random question..."):
+                    question_data = get_question(
+                        exam_type,
+                        "Random",
+                        st.session_state.syllabus_text,
+                    )
+                st.session_state.current_question = question_data
+                st.session_state.question_started = time.time()
+                st.session_state.question_number += 1
+                st.session_state.feedback = None
+                st.rerun()
             except Exception as exc:
-                st.error(f"Could not generate question: {exc}")
-    if st.session_state.exam_question:
-        st.markdown(f"**Question {st.session_state.exam_count}** · `{st.session_state.exam_topic}`")
-        st.markdown(st.session_state.exam_question)
-        elapsed = int(time.time() - (st.session_state.exam_started or time.time()))
-        st.caption(f"Timer running · {elapsed // 60:02d}:{elapsed % 60:02d}")
-        with st.form("exam_answer_form"):
-            exam_answer = st.text_area("Your answer / commands", height=150, placeholder="Type commands and explain your approach...")
-            exam_submit = st.form_submit_button("Submit for marking", use_container_width=True)
-        if exam_submit:
-            if not exam_answer.strip():
-                st.warning("Enter an answer before submitting.")
-            else:
-                seconds = int(time.time() - (st.session_state.exam_started or time.time()))
-                mark_prompt = ("Assess this answer for RHEL 9 RHCSA practical correctness. Give score /10, verdict, "
-                               "correct points, missing/incorrect points, ideal command sequence, verification, and one improvement tip. "
-                               "Do not credit unsafe or incorrect commands.\nQuestion:\n"
-                               + st.session_state.exam_question + "\nCandidate answer:\n" + exam_answer
-                               + f"\nTime taken: {seconds} seconds.")
-                with st.spinner("Marking answer..."):
-                    try:
-                        review = call_model(st.session_state.exam_provider, mark_prompt)
-                    except Exception as exc:
-                        review = f"**Could not mark answer:** {exc}"
-                st.session_state.exam_history.append({
-                    "question": st.session_state.exam_question, "topic": st.session_state.exam_topic,
-                    "answer": exam_answer, "seconds": seconds, "review": review,
-                })
-                st.session_state.exam_question = None
-                st.session_state.exam_started = None
-                st.markdown("### Result")
-                st.caption(f"Time taken: {seconds // 60:02d}:{seconds % 60:02d}")
-                st.markdown(review)
-    if st.session_state.exam_history:
-        total = sum(x["seconds"] for x in st.session_state.exam_history)
+                st.error(f"Could not generate a question: {exc}")
+
+    question_data = st.session_state.current_question
+
+    if question_data:
         st.divider()
-        st.markdown(f"**Session:** {len(st.session_state.exam_history)} submitted · total answer time {total // 60:02d}:{total % 60:02d}")
-        for index, item in enumerate(reversed(st.session_state.exam_history), 1):
-            with st.expander(f"Attempt {len(st.session_state.exam_history)-index+1} · {item['topic']} · {item['seconds']} sec"):
-                st.markdown("**Question**"); st.markdown(item["question"])
-                st.markdown("**Your answer**"); st.markdown(item["answer"])
-                st.markdown("**Review**"); st.markdown(item["review"])
+        st.markdown(
+            f"**Question {st.session_state.question_number}**"
+            f" · `{question_data.get('subject', subject)}`"
+        )
+        st.markdown(f"### {question_data['question']}")
 
-with man_tab:
-    st.subheader("Linux manual lookup")
-    st.caption("Uses the host's local `man` command if installed. If unavailable, Visper creates a clearly labelled manual-style explanation.")
-    man_provider = st.selectbox("Explanation model", ["Gemini", "OpenAI"], key="man_provider")
-    with st.form("man_form"):
-        man_name = st.text_input("Command or manual topic", placeholder="e.g. chmod, systemctl, ssh")
-        man_submit = st.form_submit_button("Look up manual", use_container_width=True)
-    if man_submit and man_name.strip():
-        local_page = safe_local_man(man_name)
-        if local_page:
-            st.markdown("#### Local manual page")
-            st.code(local_page, language="text")
-        else:
-            st.info("A local `man` page is not available in this hosted environment. Showing a model-generated manual-style reference instead.")
-        with st.spinner("Preparing reference..."):
-            try:
-                reference = call_model(man_provider,
-                    f"Give a concise manual-page-style reference for Linux/RHEL 9 command or topic `{man_name}`. "
-                    "Include NAME, SYNOPSIS, DESCRIPTION, OPTIONS (only common accurate ones), EXAMPLES, and SEE ALSO. "
-                    "Distinguish general Linux from RHEL-specific behavior. Do not claim this is copied from the local man database.")
-                st.markdown("#### Manual-style explanation")
-                st.markdown(reference)
-            except Exception as exc:
-                st.error(f"Lookup failed: {exc}")
+        options = question_data["options"]
+        selected = st.radio(
+            "Select your answer",
+            ["A", "B", "C", "D"],
+            format_func=lambda key: f"{key}. {options[key]}",
+            key=f"answer_{st.session_state.question_number}",
+        )
 
-with troubleshoot_tab:
-    st.subheader("Error & command troubleshooting")
-    st.caption("Paste the exact error and relevant command/output. Remove passwords, tokens, keys, and private data first.")
-    error_provider = st.selectbox("Model", ["Gemini", "OpenAI", "Compare both"], key="error_provider")
-    with st.form("error_form"):
-        error_text = st.text_area("Error message / command output", height=170, placeholder="Paste error text here...")
-        context_text = st.text_input("Context (optional)", placeholder="RHEL version, command run, what you expected")
-        error_submit = st.form_submit_button("Analyze error", use_container_width=True)
-    if error_submit and error_text.strip():
-        prompt = ("Troubleshoot this Linux/RHEL issue. Be concise. Explain likely meaning, likely causes, "
-                  "start with safe read-only diagnostic commands, explain what each checks, then suggest fixes "
-                  "only with risks and verification. Do not claim commands were run.\nContext: "
-                  + context_text + "\nError/output:\n" + error_text)
-        with st.spinner("Analyzing..."):
-            try:
-                if error_provider == "Compare both":
-                    answer = "### Gemini\n" + call_model("Gemini", prompt) + "\n\n---\n\n### OpenAI\n" + call_model("OpenAI", prompt)
-                else:
-                    answer = call_model(error_provider, prompt)
-                st.markdown(answer)
-            except Exception as exc:
-                st.error(f"Analysis failed: {exc}")
+        elapsed = int(time.time() - (st.session_state.question_started or time.time()))
+        st.caption(f"Timer running · {elapsed // 60:02d}:{elapsed % 60:02d}")
+
+        if st.button("Check answer", type="primary", use_container_width=True):
+            seconds = int(
+                time.time() - (st.session_state.question_started or time.time())
+            )
+            correct_answer = question_data["answer"]
+            is_correct = selected == correct_answer
+
+            st.session_state.feedback = {
+                "selected": selected,
+                "correct": correct_answer,
+                "seconds": seconds,
+                "is_correct": is_correct,
+            }
+
+            st.session_state.attempt_history.append(
+                {
+                    "exam": exam_type,
+                    "subject": question_data.get("subject", subject),
+                    "correct": is_correct,
+                    "seconds": seconds,
+                }
+            )
+            st.rerun()
+
+        feedback = st.session_state.feedback
+        if feedback:
+            if feedback["is_correct"]:
+                st.success(
+                    f"Correct! Answer: {feedback['correct']} · "
+                    f"Time: {feedback['seconds']} seconds"
+                )
+            else:
+                st.error(
+                    f"Incorrect. Correct answer: {feedback['correct']} · "
+                    f"Time: {feedback['seconds']} seconds"
+                )
+
+            st.markdown("**Explanation**")
+            st.info(question_data.get("explanation", ""))
+
+            related = question_data.get("related", [])
+            if related:
+                with st.expander("Related practice questions"):
+                    for index, item in enumerate(related, 1):
+                        st.markdown(f"**{index}.** {item.get('question', '')}")
+                        st.markdown(f"**Answer:** {item.get('answer', '')}")
+
+            if st.button("Continue to next question", use_container_width=True):
+                st.session_state.current_question = None
+                st.session_state.question_started = None
+                st.session_state.feedback = None
+                st.rerun()
+
+
+with paper_tab:
+    st.subheader("Previous-year Paper & Syllabus")
+    st.caption(
+        "Upload a syllabus PDF to guide question generation, or upload a previous-year "
+        "paper for pattern analysis."
+    )
+
+    syllabus_file = st.file_uploader(
+        "Add syllabus PDF",
+        type=["pdf"],
+        key="syllabus_upload",
+    )
+
+    if syllabus_file:
+        try:
+            syllabus_text = extract_pdf_text(syllabus_file)
+            if syllabus_text:
+                st.session_state.syllabus_text = syllabus_text
+                st.success("Syllabus text extracted and saved for this session.")
+                with st.expander("View extracted syllabus text"):
+                    st.text(syllabus_text[:10000])
+            else:
+                st.warning(
+                    "No selectable text was found. This may be a scanned PDF; "
+                    "OCR may be needed."
+                )
+        except Exception as exc:
+            st.error(f"Could not read syllabus PDF: {exc}")
+
+    if st.button("Remove syllabus from this session"):
+        st.session_state.syllabus_text = ""
+        st.rerun()
+
+    st.divider()
+
+    paper_file = st.file_uploader(
+        "Add previous-year paper (PDF)",
+        type=["pdf"],
+        key="previous_paper_upload",
+    )
+
+    if paper_file and st.button(
+        "Analyze paper and suggest practice",
+        type="primary",
+        use_container_width=True,
+    ):
+        try:
+            paper_text = extract_pdf_text(paper_file)
+            if not paper_text:
+                st.warning(
+                    "No selectable text was found in the paper. "
+                    "Scanned PDFs may need OCR before analysis."
+                )
+            else:
+                with st.spinner("Gemini is analyzing the supplied paper..."):
+                    analysis = analyze_previous_paper(
+                        paper_text,
+                        st.session_state.syllabus_text,
+                    )
+                st.markdown("### Paper analysis")
+                st.markdown(analysis)
+        except Exception as exc:
+            st.error(f"Could not analyze the paper: {exc}")
+
+    st.caption(
+        "Future-question suggestions are not guaranteed predictions. "
+        "Use them as revision guidance alongside the official syllabus."
+    )
+
+
+with progress_tab:
+    st.subheader("Score & Progress")
+
+    history = st.session_state.attempt_history
+
+    if not history:
+        st.info("Answer some questions to see your progress.")
+    else:
+        total = len(history)
+        correct = sum(item["correct"] for item in history)
+        accuracy = round((correct / total) * 100)
+
+        metric1, metric2, metric3 = st.columns(3)
+        metric1.metric("Questions answered", total)
+        metric2.metric("Correct answers", f"{correct}/{total}")
+        metric3.metric("Accuracy", f"{accuracy}%")
+
+        average_time = round(
+            sum(item["seconds"] for item in history) / total, 1
+        )
+        st.metric("Average answer time", f"{average_time} seconds")
+
+        st.markdown("### Subject-wise score")
+        subjects_attempted = sorted(set(item["subject"] for item in history))
+
+        for current_subject in subjects_attempted:
+            subject_rows = [
+                item for item in history if item["subject"] == current_subject
+            ]
+            subject_correct = sum(item["correct"] for item in subject_rows)
+            st.write(
+                f"**{current_subject}:** "
+                f"{subject_correct}/{len(subject_rows)} correct"
+            )
+
+        st.markdown("### Recent attempts")
+        for index, item in enumerate(reversed(history), 1):
+            result = "Correct" if item["correct"] else "Incorrect"
+            st.write(
+                f"{index}. {item['exam']} · {item['subject']} · "
+                f"{result} · {item['seconds']} sec"
+            )
+
 
 st.divider()
-st.caption("Visper v4.0 · Study/practice assistant; not an official Red Hat exam platform.")
+st.caption(
+    "My PSC · Gemini-powered study and practice tool. "
+    "Generated questions are for practice and are not official PSC questions."
+)
