@@ -138,7 +138,7 @@ def tab_study():
         quick = f"Teach me the essentials of: {pick}"
 
     for m in st.session_state.study:
-        with st.chat_message(m["role"], avatar="🐧" if m["role"] == "assistant" else "›"):
+        with st.chat_message(m["role"], avatar="🐧" if m["role"] == "assistant" else "🧑‍💻"):
             st.markdown(m["content"])
 
     typed = st.chat_input("Example: Explain chmod with a terminal example")
@@ -151,7 +151,7 @@ def tab_study():
 
     prompt = core.study_prompt(user_text, st.session_state.study, style)
     st.session_state.study.append({"role": "user", "content": user_text})
-    with st.chat_message("user", avatar="›"):
+    with st.chat_message("user", avatar="🧑‍💻"):
         st.markdown(user_text)
     with st.chat_message("assistant", avatar="🐧"):
         try:
