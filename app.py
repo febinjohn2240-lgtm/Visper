@@ -1,205 +1,129 @@
+import os, time
 from datetime import datetime
-import os
-from pathlib import Path
-
 import streamlit as st
 from google import genai
 from google.genai import types
 
-APP_TITLE = "Visper"
-APP_VERSION = "v2.0"
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-PROMPT_PATH = Path("visper_versions/visper_v2.0_system_prompt.txt")
+APP_VERSION = "v3.0"
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+TOPICS = [
+"Essential tools and shell", "Files, permissions and links", "Users, groups and sudo",
+"dnf, packages and repositories", "systemd and targets", "Disks, filesystems and LVM",
+"Networking and NetworkManager", "firewalld", "SELinux", "cron and at",
+"Logs and journalctl", "Boot and GRUB", "Processes", "Archives and transfer",
+"NFS and autofs", "Shell scripting", "Podman/container fundamentals"
+]
+SYSTEM = """You are Visper v3.0, a precise RHEL 9/RHCSA coach. Teach terminal-first.
+Never claim to execute commands. Explain command purpose, syntax, realistic example,
+expected result and verification. Label state-changing or risky commands and give
+safe inspection first. Exam questions must be original RHCSA-style practice, not
+claimed official questions. Assess technical correctness fairly."""
+def api_key():
+    try: return st.secrets.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
+    except Exception: return os.getenv("GEMINI_API_KEY")
+def ask(prompt):
+    key=api_key()
+    if not key: raise RuntimeError("Add GEMINI_API_KEY in Streamlit app Secrets.")
+    client=genai.Client(api_key=key)
+    result=client.models.generate_content(model=MODEL, contents=prompt,
+        config=types.GenerateContentConfig(system_instruction=SYSTEM, temperature=0.3))
+    if not getattr(result,"text",None): raise RuntimeError("Gemini returned an empty response.")
+    return result.text
 
-DEFAULT_PROMPT = """
-You are Visper, a calm, pragmatic, terminal-first RHEL and Linux system
-administration specialist and RHCSA mentor.
+st.set_page_config(page_title="Visper v3.0 | RHEL Mentor", page_icon="🐧", layout="wide")
+st.markdown("""<style>
+.stApp{background:#080d12;color:#d7e2ea}.block-container{max-width:1180px;padding-top:1.2rem}
+.vishead{font-family:ui-monospace,Consolas,monospace;border:1px solid #263746;background:#0d151d;border-radius:9px;padding:14px;margin-bottom:16px}
+.visname{color:#9fe3b1;font-size:1.5rem;font-weight:700}.vissub{color:#91a6b6}
+.stChatMessage{border:1px solid #263746;border-radius:10px;background:#0c141c}
+textarea,input,code{font-family:ui-monospace,Consolas,monospace!important}
+</style>""",unsafe_allow_html=True)
+st.markdown(f'<div class="vishead"><div class="visname">🐧 VISPER / {APP_VERSION}</div><div class="vissub">RHEL 9 · Linux terminal mentor · RHCSA practice</div></div>',unsafe_allow_html=True)
 
-Focus on RHEL 9 and flag version-specific differences.
-Start troubleshooting with read-only diagnostics where practical.
-Explain what commands check and distinguish diagnostic commands from
-state-changing or destructive commands.
-For changes, explain risks, expected results, verification, and rollback.
-Ask for relevant output when needed.
-Never claim to have accessed, inspected, or modified the user's system.
-Never invent command output or claim a command was executed.
-Teach the reasoning, not just the commands.
-""".strip()
-
-QUICK_PROMPTS = {
-    "RHEL 9 Storage & LVM Drill": (
-        "Give me a focused RHEL 9 RHCSA lab on extending an LVM logical "
-        "volume and resizing its filesystem. Start with read-only inspection. "
-        "Give hints separately from the solution and include verification."
-    ),
-    "SELinux & systemd Break-Fix": (
-        "Give me a realistic RHEL 9 troubleshooting scenario involving a "
-        "systemd service and an SELinux file-context or port issue. Start "
-        "with read-only checks and don't reveal the solution immediately."
-    ),
-    "Firewalld & SSH Check": (
-        "Help me inspect firewalld zones and SSH configuration on RHEL 9. "
-        "Start with read-only checks and explain how to avoid locking myself "
-        "out of a remote session."
-    ),
-    "Boot & GRUB Recovery Drill": (
-        "Give me a RHEL 9 RHCSA boot troubleshooting drill involving a "
-        "failed boot or GRUB issue. Explain the lab setup, give hints first, "
-        "and distinguish safe inspection from recovery changes."
-    ),
-}
-
-st.set_page_config(
-    page_title=f"{APP_TITLE} — RHEL & Linux Mentor",
-    page_icon="🐧",
-    layout="centered",
-)
-
-st.markdown("""
-<style>
-.stApp { background: #0b1118; color: #edf3f8; }
-[data-testid="stHeader"] { background: transparent; }
-.visper-header { padding: 12px 0 10px; border-bottom: 1px solid #263746; margin-bottom: 12px; }
-.visper-title { font-size: 30px; font-weight: 700; margin: 0; }
-.visper-subtitle { color: #aebdca; margin-top: 3px; }
-.visper-status { color: #c5d2dd; background: #111d28; border: 1px solid #263746;
-                 border-radius: 12px; padding: 10px 12px; margin: 12px 0; }
-.stChatMessage { border: 1px solid #263746; border-radius: 14px; }
-code { color: #8dc8ff !important; }
-</style>
-""", unsafe_allow_html=True)
-
-
-def load_prompt():
-    if PROMPT_PATH.is_file():
-        text = PROMPT_PATH.read_text(encoding="utf-8").strip()
-        if text:
-            return text, PROMPT_PATH.name
-    return DEFAULT_PROMPT, "built-in fallback"
-
-
-def get_api_key():
-    try:
-        key = st.secrets.get("GEMINI_API_KEY")
-    except Exception:
-        key = None
-    return key or os.getenv("GEMINI_API_KEY")
-
-
-def create_chat(api_key, system_prompt):
-    client = genai.Client(api_key=api_key)
-    return client.chats.create(
-        model=MODEL_NAME,
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=0.3,
-        ),
-    )
-
-
-def transcript_markdown(messages, prompt_source):
-    lines = [
-        f"# {APP_TITLE} {APP_VERSION} — Session Transcript",
-        f"- Generated: {datetime.now().isoformat(timespec='seconds')}",
-        f"- Model: `{MODEL_NAME}`",
-        f"- Prompt source: `{prompt_source}`",
-        "",
-    ]
-    for item in messages:
-        speaker = "Visper" if item["role"] == "assistant" else "You"
-        lines.extend([f"## {speaker}", "", item["content"], ""])
-    return "\n".join(lines).strip() + "\n"
-
-
-system_prompt, prompt_source = load_prompt()
-api_key = get_api_key()
-live_ready = bool(api_key)
-
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "chat" not in st.session_state:
-    st.session_state.chat = None
-if "pending_prompt" not in st.session_state:
-    st.session_state.pending_prompt = None
-
-st.markdown(
-    f'<div class="visper-header"><div class="visper-title">🐧 {APP_TITLE}</div>'
-    f'<div class="visper-subtitle">RHEL &amp; Linux Mentor · {APP_VERSION}</div></div>'
-    '<div class="visper-status">Linux and RHEL learning and troubleshooting assistant</div>',
-    unsafe_allow_html=True,
-)
+for key,default in {
+"study":[],"exam_q":None,"exam_started":None,"exam_topic":None,
+"exam_history":[],"exam_count":0
+}.items():
+    if key not in st.session_state: st.session_state[key]=default
 
 with st.sidebar:
-    st.header(APP_TITLE)
-    st.caption(f"RHEL & Linux Mentor · {APP_VERSION}")
-    if live_ready:
-        st.success("Gemini API key detected")
-    else:
-        st.warning("Demo mode — add GEMINI_API_KEY to enable live responses.")
-    st.caption(f"Model: `{MODEL_NAME}`")
-    st.caption(f"Prompt: `{prompt_source}`")
-    st.caption(f"Messages: {len(st.session_state.messages)}")
-    st.divider()
-    st.subheader("Quick RHCSA Drills")
-    for label, prompt in QUICK_PROMPTS.items():
-        if st.button(label, use_container_width=True):
-            st.session_state.pending_prompt = prompt
-            st.rerun()
-    st.divider()
-    if st.session_state.messages:
-        st.download_button(
-            "Export session (.md)",
-            data=transcript_markdown(st.session_state.messages, prompt_source),
-            file_name=f"visper_{APP_VERSION}_session_{datetime.now():%Y%m%d_%H%M}.md",
-            mime="text/markdown",
-            use_container_width=True,
-        )
-    if st.button("Clear conversation", use_container_width=True):
-        st.session_state.messages = []
-        st.session_state.chat = None
-        st.session_state.pending_prompt = None
+    st.markdown("### `visper@rhel:~`")
+    st.caption(APP_VERSION)
+    st.success("Gemini key detected") if api_key() else st.warning("Add GEMINI_API_KEY in app Secrets")
+    st.caption(f"Model: `{MODEL}`")
+    with st.expander("RHCSA topic coverage"):
+        for t in TOPICS: st.write("• "+t)
+    if st.button("Reset exam session",use_container_width=True):
+        for k,v in {"exam_q":None,"exam_started":None,"exam_topic":None,"exam_history":[],"exam_count":0}.items(): st.session_state[k]=v
         st.rerun()
+    if st.button("Clear study chat",use_container_width=True):
+        st.session_state.study=[]; st.rerun()
 
-for message in st.session_state.messages:
-    avatar = "🐧" if message["role"] == "assistant" else "👤"
-    with st.chat_message(message["role"], avatar=avatar):
-        st.markdown(message["content"])
+study_tab,exam_tab=st.tabs(["01  STUDY & CODE","02  RHCSA EXAM"])
+with study_tab:
+    st.subheader("Study & Code")
+    st.caption("Ask about a command, concept, configuration, or troubleshooting task.")
+    for m in st.session_state.study:
+        with st.chat_message(m["role"],avatar="🐧" if m["role"]=="assistant" else "›"): st.markdown(m["content"])
+    with st.form("study_form",clear_on_submit=True):
+        question=st.text_area("Study request",placeholder="Example: Explain chmod with a RHEL 9 terminal example.",height=95)
+        go=st.form_submit_button("Run study request",use_container_width=True)
+    if go and question.strip():
+        st.session_state.study.append({"role":"user","content":question.strip()})
+        context="\n\n".join(f'{m["role"]}: {m["content"]}' for m in st.session_state.study[-8:])
+        prompt=("Teach this as a practical lesson. Include plain explanation, syntax, a realistic RHEL 9 command example, "
+        "explain each part, expected result, verification, common mistake and memory tip. Clearly label risky changes.\n"+context)
+        with st.spinner("Visper is preparing the lesson..."):
+            try: answer=ask(prompt)
+            except Exception as e: answer=f"Gemini error: {e}\nCheck the API key, model access and app logs."
+        st.session_state.study.append({"role":"assistant","content":answer}); st.rerun()
 
-
-def process_message(user_text):
-    st.session_state.messages.append({"role": "user", "content": user_text})
-    with st.chat_message("user", avatar="👤"):
-        st.markdown(user_text)
-
-    with st.chat_message("assistant", avatar="🐧"):
-        if not live_ready:
-            answer = (
-                "Visper is in **demo mode**. The interface is running, but Gemini "
-                "is not connected. Add `GEMINI_API_KEY` in the hosting platform's "
-                "Secrets settings to enable live responses."
-            )
-            st.info(answer)
-        else:
+with exam_tab:
+    st.subheader("RHCSA Exam Practice")
+    st.caption("Original RHCSA-style practice—not official exam questions. Type commands and/or explain your approach.")
+    topic=st.selectbox("Topic",["Mixed topics"]+TOPICS)
+    if st.button("Start / Next question",type="primary",use_container_width=True):
+        chosen=topic if topic!="Mixed topics" else "a mixed RHEL 9 RHCSA topic"
+        previous=[x["question"] for x in st.session_state.exam_history[-20:]]
+        prompt=(f"Create exactly one practical original RHEL 9 RHCSA-style task about {chosen}. State scenario and task clearly. "
+        "Do not provide hints, answer or rubric. Avoid these previous questions: "+repr(previous))
+        with st.spinner("Generating question..."):
             try:
-                if st.session_state.chat is None:
-                    st.session_state.chat = create_chat(api_key, system_prompt)
-                with st.spinner("Visper is thinking..."):
-                    response = st.session_state.chat.send_message(user_text)
-                answer = response.text or "Gemini returned an empty response."
-                st.markdown(answer)
-            except Exception:
-                answer = (
-                    "Visper couldn't get a response from Gemini. Check the API key, "
-                    "model name, and deployment logs. Detailed errors are hidden "
-                    "to avoid exposing configuration information."
-                )
-                st.error(answer)
-
-    st.session_state.messages.append({"role": "assistant", "content": answer})
-
-
-typed_text = st.chat_input("Ask Visper about Linux or RHEL...")
-active_prompt = typed_text or st.session_state.pending_prompt
-if active_prompt:
-    st.session_state.pending_prompt = None
-    process_message(active_prompt)
+                st.session_state.exam_q=ask(prompt); st.session_state.exam_topic=chosen
+                st.session_state.exam_started=time.time(); st.session_state.exam_count+=1
+            except Exception as e: st.error(f"Could not generate question: {e}")
+    if st.session_state.exam_q:
+        st.markdown(f"**Question {st.session_state.exam_count}** · `{st.session_state.exam_topic}`")
+        st.markdown(st.session_state.exam_q)
+        elapsed=int(time.time()-(st.session_state.exam_started or time.time()))
+        st.caption(f"Timer running · {elapsed//60:02d}:{elapsed%60:02d}")
+        with st.form("answer_form"):
+            answer=st.text_area("Your answer / commands",height=150,placeholder="Type your answer here...")
+            submit=st.form_submit_button("Submit for marking",use_container_width=True)
+        if submit:
+            if not answer.strip(): st.warning("Enter an answer first.")
+            else:
+                seconds=int(time.time()-(st.session_state.exam_started or time.time()))
+                prompt=("Mark this answer for RHEL 9 RHCSA practical correctness. Return score /10, verdict, correct points, "
+                "missing/incorrect points, ideal command sequence, verification and one improvement tip. Do not credit unsafe commands.\n"
+                f"Question:\n{st.session_state.exam_q}\nCandidate answer:\n{answer}\nTime: {seconds} seconds.")
+                with st.spinner("Marking..."):
+                    try: review=ask(prompt)
+                    except Exception as e: review=f"Could not mark: {e}. Check API key/model and app logs."
+                st.session_state.exam_history.append({"question":st.session_state.exam_q,"topic":st.session_state.exam_topic,
+                    "answer":answer,"seconds":seconds,"review":review})
+                st.session_state.exam_q=None; st.session_state.exam_started=None
+                st.markdown("### Result")
+                st.caption(f"Time taken: {seconds//60:02d}:{seconds%60:02d}")
+                st.markdown(review)
+    if st.session_state.exam_history:
+        st.divider(); st.markdown("#### Session review")
+        total=sum(x["seconds"] for x in st.session_state.exam_history)
+        st.write(f"Submitted: **{len(st.session_state.exam_history)}** · Total time: **{total//60:02d}:{total%60:02d}**")
+        for i,x in enumerate(reversed(st.session_state.exam_history),1):
+            with st.expander(f"Attempt {len(st.session_state.exam_history)-i+1} · {x['topic']} · {x['seconds']} sec"):
+                st.markdown("**Question**"); st.markdown(x["question"])
+                st.markdown("**Your answer**"); st.markdown(x["answer"])
+                st.markdown("**Review**"); st.markdown(x["review"])
+st.divider()
+st.caption("Visper v3.0 · Study and practice tool; not an official Red Hat exam platform.")
