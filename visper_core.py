@@ -11,8 +11,8 @@ from collections import defaultdict
 from typing import Any, Iterable, Iterator
 
 APP_VERSION = "v4.0"
-DEFAULT_MODEL = "gemini-2.5-flash"
-DEFAULT_FALLBACK_MODEL = "gemini-2.5-flash-lite"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_FALLBACK_MODEL = "gemini-3.1-flash-lite"
 LETTERS = ("A", "B", "C", "D")
 MIXED = "Mixed topics"
 
@@ -67,9 +67,18 @@ LESSON_STYLES = {
 class GeminiError(Exception):
     """A Gemini problem with a human-readable message."""
 
-    def __init__(self, message: str, transient: bool = False):
+    def __init__(self, message: str, transient: bool = False, model_unavailable: bool = False):
         super().__init__(message)
-        self.transient = transient
+        self.transient = transient  # Google is busy / rate limited: waiting may help
+        self.model_unavailable = model_unavailable  # model retired or not found: try another model
+
+
+_MODEL_GONE_MARKERS = ("not_found", "no longer available", "is not found", "not supported for generatecontent")
+
+
+def is_model_unavailable(message: str) -> bool:
+    lowered = (message or "").lower()
+    return any(m in lowered for m in _MODEL_GONE_MARKERS)
 
 
 _TRANSIENT_MARKERS = (
@@ -291,16 +300,16 @@ def generate_text(
                 break  # bad key, unknown model, etc.: retrying will not help
         if attempt < retries:
             time.sleep(_BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS) - 1)])
-    raise GeminiError(last, transient=is_transient(last))
+    raise GeminiError(last, transient=is_transient(last), model_unavailable=is_model_unavailable(last))
 
 
 def ask(api_key: str, model: str, fallback: str, prompt: str, system: str, json_mode: bool = False) -> str:
-    """Main model first; if Google reports it is busy, try the backup model once."""
+    """Main model first; if it is busy or unavailable, try the backup model once."""
     try:
         return generate_text(api_key, model, prompt, system, json_mode)
     except GeminiError as exc:
         backup = (fallback or "").strip()
-        if exc.transient and backup and backup != model:
+        if (exc.transient or exc.model_unavailable) and backup and backup != model:
             return generate_text(api_key, backup, prompt, system, json_mode)
         raise
 
@@ -335,11 +344,13 @@ def stream_text(api_key: str, model: str, fallback: str, prompt: str, system: st
                     yield f"\n\n⚠️ *Response interrupted: {exc}*"
                     return
                 last = str(exc)
+                if is_model_unavailable(last):
+                    break  # this model is gone: move on to the backup model
                 if not is_transient(last):
                     raise GeminiError(last) from exc
             if attempt < 2:
                 time.sleep(_BACKOFF_SECONDS[attempt])
-    raise GeminiError(last, transient=True)
+    raise GeminiError(last, transient=is_transient(last), model_unavailable=is_model_unavailable(last))
 
 
 def generate_drill(
