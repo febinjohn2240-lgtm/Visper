@@ -12,7 +12,7 @@ from pypdf import PdfReader
 
 APP_TITLE = "My PSC"
 APP_VERSION = "v1.0"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 EXAM_TYPES = [
     "Normal PSC — Prelims",
