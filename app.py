@@ -5,7 +5,7 @@ from google import genai
 from google.genai import types
 
 APP_VERSION = "v3.0"
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
 TOPICS = [
 "Essential tools and shell", "Files, permissions and links", "Users, groups and sudo",
 "dnf, packages and repositories", "systemd and targets", "Disks, filesystems and LVM",
@@ -79,6 +79,28 @@ background-color: #080808 !important;
 color: #ffffff !important;
 border: 1px solid #333333 !important;
 }
+/* Assistant and user message text */
+[data-testid="stChatMessage"],
+[data-testid="stChatMessage"] p,
+[data-testid="stChatMessage"] li,
+[data-testid="stChatMessage"] span {
+color: #ffffff !important;
+}
+
+/* Study and exam typing areas */
+textarea,
+[data-testid="stChatInput"] textarea {
+background-color: #000000 !important;
+color: #ffffff !important;
+caret-color: #ffffff !important;
+}
+
+/* Placeholder text */
+textarea::placeholder {
+color: #bdbdbd !important;
+opacity: 1 !important;
+}
+
 </style>""",unsafe_allow_html=True)
 st.markdown(f'<div class="vishead"><div class="visname">🐧 VISPER / {APP_VERSION}</div><div class="vissub">RHEL 9 · Linux terminal mentor · RHCSA practice</div></div>',unsafe_allow_html=True)
 
