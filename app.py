@@ -11,6 +11,7 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
+import auth
 import visper_core as core
 
 st.set_page_config(page_title=f"Visper {core.APP_VERSION} | RHEL Mentor", page_icon="🐧", layout="wide")
@@ -48,17 +49,13 @@ for _k, _v in DEFAULTS.items():
     if _k not in st.session_state:
         st.session_state[_k] = _v.copy() if isinstance(_v, list) else _v
 
-# Optional password gate (set APP_PASSWORD in secrets for public deployments)
-_pw = setting("APP_PASSWORD")
-if _pw and not st.session_state.authed:
-    entered = st.text_input("Password", type="password")
-    if entered:
-        if hmac.compare_digest(entered, _pw):
-            st.session_state.authed = True
-            st.rerun()
-        else:
-            st.error("Wrong password.")
-    st.stop()
+# Username/password login (users are defined in secrets under [users]; no users = open app)
+try:
+    _raw_users = dict(st.secrets.get("users", {}))
+except Exception:
+    _raw_users = {}
+current_user = auth.require_login(auth.load_users(_raw_users, setting("APP_PASSWORD")), "Sign in to Visper")
+auth.render_logout(current_user)
 
 secret_key = setting("GEMINI_API_KEY")
 with st.sidebar:
