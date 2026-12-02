@@ -5,7 +5,7 @@ from google import genai
 from google.genai import types
 
 APP_VERSION = "v3.0"
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 TOPICS = [
 "Essential tools and shell", "Files, permissions and links", "Users, groups and sudo",
 "dnf, packages and repositories", "systemd and targets", "Disks, filesystems and LVM",
