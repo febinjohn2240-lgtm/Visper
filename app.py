@@ -37,6 +37,48 @@ st.markdown("""<style>
 .visname{color:#9fe3b1;font-size:1.5rem;font-weight:700}.vissub{color:#91a6b6}
 .stChatMessage{border:1px solid #263746;border-radius:10px;background:#0c141c}
 textarea,input,code{font-family:ui-monospace,Consolas,monospace!important}
+/* Dark background and readable text */
+.stApp,
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"],
+[data-testid="stChatInput"],
+[data-testid="stTextArea"] {
+background-color: #000000 !important;
+color: #ffffff !important;
+}
+
+/* Chat and study/exam text boxes */
+textarea,
+input,
+[data-testid="stChatInput"] textarea,
+[data-testid="stTextArea"] textarea {
+background-color: #000000 !important;
+color: #ffffff !important;
+caret-color: #ffffff !important;
+border: 1px solid #666666 !important;
+}
+
+/* Placeholder text */
+textarea::placeholder,
+input::placeholder {
+color: #bdbdbd !important;
+opacity: 1 !important;
+}
+
+/* Buttons */
+.stButton button,
+.stFormSubmitButton button {
+background-color: #111111 !important;
+color: #ffffff !important;
+border: 1px solid #666666 !important;
+}
+
+/* Chat messages */
+[data-testid="stChatMessage"] {
+background-color: #080808 !important;
+color: #ffffff !important;
+border: 1px solid #333333 !important;
+}
 </style>""",unsafe_allow_html=True)
 st.markdown(f'<div class="vishead"><div class="visname">🐧 VISPER / {APP_VERSION}</div><div class="vissub">RHEL 9 · Linux terminal mentor · RHCSA practice</div></div>',unsafe_allow_html=True)
 
