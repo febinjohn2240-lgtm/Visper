@@ -1,297 +1,485 @@
+"""Visper v4: RHEL / RHCSA terminal mentor (Streamlit + Gemini)."""
 from __future__ import annotations
 
+import hmac
+import json
 import os
-import shutil
-import subprocess
 import time
+import uuid
 from datetime import datetime
 
+import pandas as pd
 import streamlit as st
-from google import genai
-from google.genai import types
-from openai import OpenAI
 
-APP_TITLE = "Visper"
-APP_VERSION = "v4.0"
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+import visper_core as core
 
-TOPICS = [
-    "Essential tools and shell usage", "Files, directories, links, and permissions",
-    "Users, groups, and sudo", "dnf, packages, and repositories",
-    "systemd services and targets", "Disks, filesystems, and LVM",
-    "Networking and NetworkManager", "firewalld", "SELinux",
-    "cron and at scheduling", "Logs and journalctl", "Boot process and GRUB",
-    "Process management", "Archives and file transfer", "NFS and autofs",
-    "Shell scripting", "Podman and containers",
-]
+st.set_page_config(page_title=f"Visper {core.APP_VERSION} | RHEL Mentor", page_icon="🐧", layout="wide")
 
-SYSTEM_PROMPT = """You are Visper v4.0, a practical RHEL 9 and RHCSA mentor.
-Keep answers concise, readable, and example-first. For command explanations use:
-Purpose (brief), Syntax, Example, What each part does, Verification, and one memory tip.
-Do not add long introductions or unnecessary sections.
-Never claim to execute commands or inspect the user's system. Never invent output.
-Start troubleshooting with read-only diagnostics. Clearly label commands that change
-system state and explain important risks. Flag RHEL-version differences.
-Exam practice must be original RHCSA-style practice, not claimed official questions.
-Assess answers fairly and explain the score, correct points, omissions, ideal approach,
-verification, and one improvement tip.
-"""
+st.markdown(
+    """<style>
+.block-container{max-width:1180px;padding-top:1.2rem}
+.vishead{font-family:ui-monospace,Consolas,monospace;border:1px solid #263746;background:#0d151d;
+         border-radius:9px;padding:14px;margin-bottom:16px}
+.visname{color:#9fe3b1;font-size:1.5rem;font-weight:700}.vissub{color:#91a6b6}
+.stChatMessage{border:1px solid #263746;border-radius:10px}
+textarea,input,code{font-family:ui-monospace,Consolas,monospace!important}
+.stButton button,.stDownloadButton button{border-radius:8px}
+</style>""",
+    unsafe_allow_html=True,
+)
+st.markdown(
+    f'<div class="vishead"><div class="visname">🐧 VISPER / {core.APP_VERSION}</div>'
+    '<div class="vissub">RHEL · Linux terminal mentor · RHCSA practice</div></div>',
+    unsafe_allow_html=True,
+)
 
-def secret(name: str) -> str | None:
+
+# ---------- settings & state ----------
+def setting(name: str, default: str = "") -> str:
     try:
         value = st.secrets.get(name)
     except Exception:
         value = None
-    return value or os.getenv(name)
+    return str(value) if value else os.getenv(name, default)
 
-def call_model(provider: str, prompt: str, system: str = SYSTEM_PROMPT) -> str:
-    if provider == "Gemini":
-        key = secret("GEMINI_API_KEY")
-        if not key:
-            raise RuntimeError("GEMINI_API_KEY is missing from Streamlit Secrets.")
-        client = genai.Client(api_key=key)
-        result = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(system_instruction=system, temperature=0.3),
-        )
-        answer = getattr(result, "text", None)
-    else:
-        key = secret("OPENAI_API_KEY")
-        if not key:
-            raise RuntimeError("OPENAI_API_KEY is missing from Streamlit Secrets.")
-        client = OpenAI(api_key=key)
-        result = client.responses.create(
-            model=OPENAI_MODEL,
-            instructions=system,
-            input=prompt,
-        )
-        answer = result.output_text
-    if not answer:
-        raise RuntimeError("The selected model returned an empty response.")
-    return answer
 
-def provider_status() -> str:
-    return f"Gemini: {'ready' if secret('GEMINI_API_KEY') else 'key missing'} · OpenAI: {'ready' if secret('OPENAI_API_KEY') else 'key missing'}"
+DEFAULTS = {"study": [], "exam": None, "exam_history": [], "drill": None, "drill_history": [], "authed": False}
+for _k, _v in DEFAULTS.items():
+    if _k not in st.session_state:
+        st.session_state[_k] = _v.copy() if isinstance(_v, list) else _v
 
-def safe_local_man(command: str) -> str | None:
-    """Try a local man page, only for a simple command name."""
-    command = command.strip()
-    if not command or not command.replace("-", "").replace("_", "").isalnum():
-        return None
-    man_bin = shutil.which("man")
-    if not man_bin:
-        return None
-    try:
-        completed = subprocess.run(
-            [man_bin, command],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-            env={**os.environ, "MANPAGER": "cat", "PAGER": "cat"},
-        )
-        output = (completed.stdout or completed.stderr).strip()
-        return output[:18000] if output else None
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+# Optional password gate (set APP_PASSWORD in secrets for public deployments)
+_pw = setting("APP_PASSWORD")
+if _pw and not st.session_state.authed:
+    entered = st.text_input("Password", type="password")
+    if entered:
+        if hmac.compare_digest(entered, _pw):
+            st.session_state.authed = True
+            st.rerun()
+        else:
+            st.error("Wrong password.")
+    st.stop()
 
-st.set_page_config(page_title="Visper v4.0 | RHEL Mentor", page_icon="🐧", layout="wide")
-
-st.markdown("""
-<style>
-.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"]{background:#000!important;color:#fff!important}
-[data-testid="stHeader"]{background:transparent}
-.block-container{max-width:1200px;padding-top:1.1rem}
-.visper-head{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;border:1px solid #333;background:#050505;border-radius:9px;padding:14px 18px;margin-bottom:16px}
-.visper-title{color:#a6e3b1;font-size:1.5rem;font-weight:700}
-.visper-sub{color:#bbb;font-size:.9rem}
-.stMarkdown,.stMarkdown p,.stMarkdown li,.stChatMessage,[data-testid="stChatMessage"] p{color:#fff!important}
-.stChatMessage{border:1px solid #333;border-radius:10px;background:#080808}
-textarea,input,[data-testid="stChatInput"] textarea{background:#000!important;color:#fff!important;caret-color:#fff!important;border:1px solid #555!important;font-family:ui-monospace,SFMono-Regular,Consolas,monospace!important}
-textarea::placeholder,input::placeholder{color:#bbb!important;opacity:1!important}
-[data-testid="stCodeBlock"],[data-testid="stCodeBlock"] pre,[data-testid="stCodeBlock"] code,pre,code{background:#000!important;color:#fff!important}
-[data-testid="stCodeBlock"] pre{border:1px solid #333!important;border-radius:8px!important;padding:14px!important}
-.stButton button,.stFormSubmitButton button{background:#111!important;color:#fff!important;border:1px solid #555!important}
-[data-testid="stTabs"] button{color:#fff!important}
-</style>
-""", unsafe_allow_html=True)
-
-st.markdown(f"""
-<div class="visper-head">
- <div class="visper-title">🐧 VISPER / {APP_VERSION}</div>
- <div class="visper-sub">RHEL 9 · Linux terminal mentor · RHCSA practice</div>
-</div>
-""", unsafe_allow_html=True)
-
-for key, default in {
-    "study_history": [], "exam_question": None, "exam_started": None,
-    "exam_topic": None, "exam_history": [], "exam_count": 0,
-    "exam_provider": "Gemini",
-}.items():
-    if key not in st.session_state:
-        st.session_state[key] = default
-
+secret_key = setting("GEMINI_API_KEY")
 with st.sidebar:
     st.markdown("### `visper@rhel:~`")
-    st.caption(APP_VERSION)
-    st.caption(provider_status())
-    st.caption(f"Gemini model: `{GEMINI_MODEL}`")
-    st.caption(f"OpenAI model: `{OPENAI_MODEL}`")
+    st.caption(core.APP_VERSION)
+    typed_key = st.text_input(
+        "Gemini API key",
+        type="password",
+        placeholder="Using key from secrets" if secret_key else "Paste your key here",
+        help="Free key: aistudio.google.com. Never commit it to GitHub.",
+    )
+    model_name = st.text_input("Model", value=setting("GEMINI_MODEL", core.DEFAULT_MODEL)).strip()
+    fallback = st.text_input(
+        "Backup model",
+        value=setting("GEMINI_FALLBACK_MODEL", core.DEFAULT_FALLBACK_MODEL),
+        help="Used automatically when the main model is busy. Leave empty to disable.",
+    ).strip()
+    version = st.selectbox("RHEL version", core.VERSIONS, index=0)
+    st.caption("Check Red Hat's official exam objectives for the version you are preparing for.")
     with st.expander("RHCSA topic coverage"):
-        for topic in TOPICS:
-            st.write("• " + topic)
-    if st.button("Reset exam session", use_container_width=True):
-        for key, value in {"exam_question": None, "exam_started": None, "exam_topic": None,
-                           "exam_history": [], "exam_count": 0}.items():
-            st.session_state[key] = value
+        for t in core.TOPICS:
+            st.write("• " + t)
+    st.divider()
+    if st.session_state.study:
+        st.download_button(
+            "Download study chat (.md)",
+            data=core.chat_to_markdown(st.session_state.study),
+            file_name=f"visper-notes-{datetime.now():%Y%m%d}.md",
+            mime="text/markdown",
+        )
+    if st.button("Clear study chat"):
+        st.session_state.study = []
         st.rerun()
-    if st.button("Clear study history", use_container_width=True):
-        st.session_state.study_history = []
+    if st.button("Reset exam session"):
+        st.session_state.exam = None
         st.rerun()
 
-study_tab, exam_tab, man_tab, troubleshoot_tab = st.tabs([
-    "01  STUDY & CODE", "02  RHCSA EXAM", "03  MANUAL (man)", "04  ERROR HELP"
-])
+api_key = typed_key.strip() or secret_key
+SYSTEM = core.system_prompt(version)
 
-with study_tab:
+
+def ai(prompt: str, json_mode: bool = False) -> str:
+    if not api_key:
+        raise core.GeminiError("Add GEMINI_API_KEY in app Secrets or paste it in the sidebar.")
+    return core.ask(api_key, model_name or core.DEFAULT_MODEL, fallback, prompt, SYSTEM, json_mode)
+
+
+def show_error(exc: Exception):
+    if getattr(exc, "transient", False):
+        st.error(
+            "Google's Gemini servers are busy right now (temporary). The app already retried and tried the "
+            "backup model. Wait a minute and try again."
+        )
+        with st.expander("Technical details"):
+            st.code(str(exc))
+    else:
+        st.error(f"{exc}")
+
+
+# ====================== 01 STUDY ======================
+def tab_study():
     st.subheader("Study & Code")
-    provider = st.selectbox("Model", ["Gemini", "OpenAI", "Compare both"], key="study_provider")
-    st.caption("Short explanations, syntax, a practical example, and how it works.")
-    for item in st.session_state.study_history:
-        with st.chat_message(item["role"], avatar="🐧" if item["role"] == "assistant" else "👤"):
-            st.markdown(item["content"])
-    with st.form("study_form", clear_on_submit=True):
-        study_question = st.text_area("Study request", placeholder="Example: Explain chmod and show a RHEL 9 example.", height=95)
-        study_submit = st.form_submit_button("Explain", use_container_width=True)
-    if study_submit and study_question.strip():
-        st.session_state.study_history.append({"role": "user", "content": study_question.strip()})
-        prompt = ("Explain this Linux/RHEL question in the concise format: purpose, syntax, example, "
-                  "brief breakdown, verification, and one memory tip. Include a realistic RHEL 9 example.\n\n"
-                  + study_question.strip())
-        with st.spinner("Visper is answering..."):
-            try:
-                if provider == "Compare both":
-                    gemini_answer = call_model("Gemini", prompt)
-                    openai_answer = call_model("OpenAI", prompt)
-                    answer = "### Gemini\n" + gemini_answer + "\n\n---\n\n### OpenAI\n" + openai_answer
-                else:
-                    answer = call_model(provider, prompt)
-            except Exception as exc:
-                answer = f"**Request failed:** {exc}\n\nCheck the selected provider's API key, model access, quota, and app logs."
-        st.session_state.study_history.append({"role": "assistant", "content": answer})
+    st.caption("Ask about a command, concept, configuration or troubleshooting task.")
+    c1, c2, c3 = st.columns([2, 2, 1])
+    style = c1.selectbox("Lesson style", list(core.LESSON_STYLES), key="study_style")
+    pick = c2.selectbox("Quick topic", ["—"] + core.TOPICS, key="study_topic")
+    quick = None
+    c3.write("")
+    if c3.button("Teach me") and pick != "—":
+        quick = f"Teach me the essentials of: {pick}"
+
+    for m in st.session_state.study:
+        with st.chat_message(m["role"], avatar="🐧" if m["role"] == "assistant" else "›"):
+            st.markdown(m["content"])
+
+    typed = st.chat_input("Example: Explain chmod with a terminal example")
+    user_text = (typed or quick or "").strip()
+    if not user_text:
+        return
+    if not api_key:
+        st.error("Add GEMINI_API_KEY in app Secrets or paste it in the sidebar.")
+        return
+
+    prompt = core.study_prompt(user_text, st.session_state.study, style)
+    st.session_state.study.append({"role": "user", "content": user_text})
+    with st.chat_message("user", avatar="›"):
+        st.markdown(user_text)
+    with st.chat_message("assistant", avatar="🐧"):
+        try:
+            answer = st.write_stream(
+                core.stream_text(api_key, model_name or core.DEFAULT_MODEL, fallback, prompt, SYSTEM)
+            )
+        except core.GeminiError as exc:
+            st.session_state.study.pop()  # let the user retry the same request
+            show_error(exc)
+            return
+    st.session_state.study.append({"role": "assistant", "content": answer})
+
+
+# ====================== 02 EXAM ======================
+LENGTHS = {
+    "Free practice (one task at a time)": 0,
+    "Mock exam · 3 tasks": 3,
+    "Mock exam · 5 tasks": 5,
+    "Mock exam · 8 tasks": 8,
+}
+
+
+def fetch_question(ex: dict):
+    previous = [h["question"] for h in st.session_state.exam_history[-20:]]
+    ex["q"] = ai(core.exam_question_prompt(ex["topic"], ex["difficulty"], previous, version))
+    ex.update(started=time.time(), hint=None, hints_used=0, draft="", result=None, index=ex["index"] + 1)
+
+
+def render_review(result: dict):
+    review = result["review"]
+    if review is None:
+        st.warning("Could not read a structured score, so here is the raw feedback.")
+        st.markdown(result["raw"])
+        return
+    score = review["score"]
+    verdict = core.verdict_for(score)
+    {"Pass": st.success, "Partial": st.warning, "Fail": st.error}[verdict](
+        f"**{score:g}/10 · {verdict}** · time {core.fmt_time(result['seconds'])}"
+    )
+    if review["correct_points"]:
+        st.markdown("**✅ What you got right**")
+        st.markdown("\n".join(f"- {p}" for p in review["correct_points"]))
+    if review["missing_or_incorrect"]:
+        st.markdown("**⚠️ Missing or incorrect**")
+        st.markdown("\n".join(f"- {p}" for p in review["missing_or_incorrect"]))
+    if review["ideal_commands"]:
+        st.markdown("**Ideal command sequence**")
+        st.code(review["ideal_commands"], language="bash")
+    if review["verification"]:
+        st.markdown("**Verification**")
+        st.markdown(review["verification"])
+    if review["tip"]:
+        st.info("💡 " + review["tip"])
+
+
+def render_exam_summary(ex: dict):
+    scored = [r["score"] for r in ex["records"] if r["score"] is not None]
+    st.success(f"Session complete: {len(ex['records'])} task(s) submitted")
+    if scored:
+        c1, c2, c3 = st.columns(3)
+        avg = sum(scored) / len(scored)
+        c1.metric("Average score", f"{avg:.1f}/10")
+        c2.metric("Overall", f"{round(avg * 10)}%", help="A real exam needs about 70%.")
+        c3.metric("Total time", core.fmt_time(sum(r["seconds"] for r in ex["records"])))
+    for i, r in enumerate(ex["records"], 1):
+        label = "n/a" if r["score"] is None else f"{r['score']:g}/10"
+        with st.expander(f"Task {i} · {label} · {core.fmt_time(r['seconds'])} · hints {r['hints']}"):
+            st.markdown("**Task**")
+            st.markdown(r["question"])
+            st.markdown("**Your answer**")
+            st.code(r["answer"], language="bash")
+            if r["review"]:
+                render_review({"review": r["review"], "raw": "", "seconds": r["seconds"]})
+            else:
+                st.markdown(r["raw"])
+    if st.button("Start a new session", type="primary"):
+        st.session_state.exam = None
         st.rerun()
 
-with exam_tab:
+
+def render_exam_active(ex: dict):
+    total = ex["total"]
+    label = f"Task {ex['index']} of {total}" if total else f"Task {ex['index']}"
+    st.markdown(f"**{label}** · `{ex['topic']}` · {ex['difficulty']}")
+    if total:
+        done = ex["index"] - 1 + (1 if ex["result"] else 0)
+        st.progress(done / total)
+    st.markdown(ex["q"])
+
+    if ex["result"] is None:
+        elapsed = int(time.time() - ex["started"])
+        st.caption(f"⏱ {core.fmt_time(elapsed)} elapsed (refreshes when you interact)")
+        if ex["hint"]:
+            st.info("**Hint:** " + ex["hint"])
+        with st.form(f"answer_{ex['id']}_{ex['index']}"):
+            answer = st.text_area(
+                "Your answer / commands",
+                value=ex["draft"],
+                key=f"ans_{ex['id']}_{ex['index']}",
+                height=170,
+                placeholder="Type the commands you would run, and briefly explain your approach...",
+            )
+            c1, c2 = st.columns(2)
+            hint_clicked = c1.form_submit_button("💡 Show a hint", disabled=ex["hint"] is not None)
+            submit = c2.form_submit_button("Submit for marking", type="primary")
+
+        if hint_clicked:
+            ex["draft"] = answer
+            try:
+                ex["hint"] = ai(core.hint_prompt(ex["q"]))
+                ex["hints_used"] += 1
+                st.rerun()
+            except core.GeminiError as exc:
+                show_error(exc)
+        elif submit:
+            if not answer.strip():
+                st.warning("Enter an answer first.")
+                return
+            seconds = int(time.time() - ex["started"])
+            try:
+                raw = ai(core.marking_prompt(ex["q"], answer, seconds, ex["hints_used"]), json_mode=True)
+            except core.GeminiError as exc:
+                show_error(exc)
+                return
+            review = core.parse_marking(raw)
+            record = {
+                "ts": datetime.now().isoformat(timespec="seconds"),
+                "topic": ex["topic"],
+                "difficulty": ex["difficulty"],
+                "question": ex["q"],
+                "answer": answer,
+                "seconds": seconds,
+                "hints": ex["hints_used"],
+                "score": review["score"] if review else None,
+                "review": review,
+                "raw": "" if review else raw,
+            }
+            st.session_state.exam_history.append(record)
+            ex["records"].append(record)
+            ex["result"] = {"review": review, "raw": record["raw"], "seconds": seconds}
+            st.rerun()
+        return
+
+    render_review(ex["result"])
+    last = bool(total) and ex["index"] >= total
+    c1, c2 = st.columns(2)
+    if last:
+        if c1.button("Finish & see summary", type="primary"):
+            ex["finished"] = True
+            st.rerun()
+    elif c1.button("Next task", type="primary"):
+        try:
+            with st.spinner("Generating next task..."):
+                fetch_question(ex)
+            st.rerun()
+        except core.GeminiError as exc:
+            show_error(exc)
+    if not last and c2.button("End session"):
+        ex["finished"] = True
+        st.rerun()
+
+
+def tab_exam():
     st.subheader("RHCSA Exam Practice")
-    st.caption("Original RHCSA-style practice questions—not official or guaranteed exam questions.")
-    exam_provider = st.selectbox("Question and marking model", ["Gemini", "OpenAI"], key="exam_model")
-    topic = st.selectbox("Topic", ["Mixed topics"] + TOPICS, key="exam_topic_select")
-    if st.button("Start / Next question", type="primary", use_container_width=True):
-        chosen = topic if topic != "Mixed topics" else "a mixed selection from RHEL 9 RHCSA topics"
-        previous = [x["question"] for x in st.session_state.exam_history[-30:]]
-        prompt = (f"Create exactly one practical original RHEL 9 RHCSA-style task about {chosen}. "
-                  "Give only the scenario and task; do not reveal answer, hints, or rubric. Avoid repeating these prior questions: "
-                  + repr(previous))
-        with st.spinner("Generating a question..."):
+    st.caption("Original RHCSA-style practice, not official exam questions. Practise on a VM with a snapshot.")
+    ex = st.session_state.exam
+    if ex is None:
+        c1, c2, c3 = st.columns(3)
+        topic = c1.selectbox("Topic", [core.MIXED] + core.TOPICS, key="ex_topic")
+        difficulty = c2.selectbox("Difficulty", core.DIFFICULTIES, index=1, key="ex_diff")
+        length = c3.selectbox("Session", list(LENGTHS), key="ex_len")
+        if st.button("Start", type="primary", key="ex_start"):
+            new = {
+                "id": uuid.uuid4().hex[:6], "topic": topic, "difficulty": difficulty, "total": LENGTHS[length],
+                "index": 0, "q": None, "started": None, "hint": None, "hints_used": 0, "draft": "",
+                "result": None, "records": [], "finished": False,
+            }
             try:
-                st.session_state.exam_question = call_model(exam_provider, prompt)
-                st.session_state.exam_topic = chosen
-                st.session_state.exam_started = time.time()
-                st.session_state.exam_provider = exam_provider
-                st.session_state.exam_count += 1
-            except Exception as exc:
-                st.error(f"Could not generate question: {exc}")
-    if st.session_state.exam_question:
-        st.markdown(f"**Question {st.session_state.exam_count}** · `{st.session_state.exam_topic}`")
-        st.markdown(st.session_state.exam_question)
-        elapsed = int(time.time() - (st.session_state.exam_started or time.time()))
-        st.caption(f"Timer running · {elapsed // 60:02d}:{elapsed % 60:02d}")
-        with st.form("exam_answer_form"):
-            exam_answer = st.text_area("Your answer / commands", height=150, placeholder="Type commands and explain your approach...")
-            exam_submit = st.form_submit_button("Submit for marking", use_container_width=True)
-        if exam_submit:
-            if not exam_answer.strip():
-                st.warning("Enter an answer before submitting.")
-            else:
-                seconds = int(time.time() - (st.session_state.exam_started or time.time()))
-                mark_prompt = ("Assess this answer for RHEL 9 RHCSA practical correctness. Give score /10, verdict, "
-                               "correct points, missing/incorrect points, ideal command sequence, verification, and one improvement tip. "
-                               "Do not credit unsafe or incorrect commands.\nQuestion:\n"
-                               + st.session_state.exam_question + "\nCandidate answer:\n" + exam_answer
-                               + f"\nTime taken: {seconds} seconds.")
-                with st.spinner("Marking answer..."):
-                    try:
-                        review = call_model(st.session_state.exam_provider, mark_prompt)
-                    except Exception as exc:
-                        review = f"**Could not mark answer:** {exc}"
-                st.session_state.exam_history.append({
-                    "question": st.session_state.exam_question, "topic": st.session_state.exam_topic,
-                    "answer": exam_answer, "seconds": seconds, "review": review,
-                })
-                st.session_state.exam_question = None
-                st.session_state.exam_started = None
-                st.markdown("### Result")
-                st.caption(f"Time taken: {seconds // 60:02d}:{seconds % 60:02d}")
-                st.markdown(review)
-    if st.session_state.exam_history:
-        total = sum(x["seconds"] for x in st.session_state.exam_history)
-        st.divider()
-        st.markdown(f"**Session:** {len(st.session_state.exam_history)} submitted · total answer time {total // 60:02d}:{total % 60:02d}")
-        for index, item in enumerate(reversed(st.session_state.exam_history), 1):
-            with st.expander(f"Attempt {len(st.session_state.exam_history)-index+1} · {item['topic']} · {item['seconds']} sec"):
-                st.markdown("**Question**"); st.markdown(item["question"])
-                st.markdown("**Your answer**"); st.markdown(item["answer"])
-                st.markdown("**Review**"); st.markdown(item["review"])
+                with st.spinner("Generating question..."):
+                    fetch_question(new)
+            except core.GeminiError as exc:
+                show_error(exc)
+                return
+            st.session_state.exam = new
+            st.rerun()
+        return
+    if ex["finished"]:
+        render_exam_summary(ex)
+    else:
+        render_exam_active(ex)
 
-with man_tab:
-    st.subheader("Linux manual lookup")
-    st.caption("Uses the host's local `man` command if installed. If unavailable, Visper creates a clearly labelled manual-style explanation.")
-    man_provider = st.selectbox("Explanation model", ["Gemini", "OpenAI"], key="man_provider")
-    with st.form("man_form"):
-        man_name = st.text_input("Command or manual topic", placeholder="e.g. chmod, systemctl, ssh")
-        man_submit = st.form_submit_button("Look up manual", use_container_width=True)
-    if man_submit and man_name.strip():
-        local_page = safe_local_man(man_name)
-        if local_page:
-            st.markdown("#### Local manual page")
-            st.code(local_page, language="text")
+
+# ====================== 03 DRILL ======================
+def tab_drill():
+    st.subheader("Quick Drill")
+    st.caption("Multiple-choice command and concept drills, checked instantly with no marking delay.")
+    drill = st.session_state.drill
+
+    if drill is None:
+        c1, c2, c3 = st.columns(3)
+        topic = c1.selectbox("Topic", [core.MIXED] + core.TOPICS, key="dr_topic")
+        difficulty = c2.selectbox("Difficulty", core.DIFFICULTIES, index=1, key="dr_diff")
+        count = c3.select_slider("Questions", options=[5, 10, 15], value=10, key="dr_count")
+        if st.button("Generate drill", type="primary", key="dr_go"):
+            if not api_key:
+                st.error("Add GEMINI_API_KEY in app Secrets or paste it in the sidebar.")
+                return
+            previous = [q["question"] for q in st.session_state.get("drill_seen", [])][-25:]
+            try:
+                with st.spinner("Preparing drill..."):
+                    qs = core.generate_drill(
+                        api_key, model_name or core.DEFAULT_MODEL, fallback, topic, count, difficulty,
+                        previous, version, SYSTEM,
+                    )
+            except (core.GeminiError, json.JSONDecodeError) as exc:
+                show_error(exc)
+                return
+            if not qs:
+                st.warning("No valid questions came back. Please try again.")
+                return
+            st.session_state.drill_seen = (st.session_state.get("drill_seen", []) + qs)[-50:]
+            st.session_state.drill = {"id": uuid.uuid4().hex[:6], "qs": qs, "answers": None}
+            st.rerun()
+        return
+
+    qs = drill["qs"]
+    if drill["answers"] is None:
+        with st.form(f"drill_{drill['id']}"):
+            picks = []
+            for i, q in enumerate(qs):
+                st.markdown(f"**{i + 1}. {q['question']}**")
+                picks.append(
+                    st.radio(
+                        f"Answer {i + 1}",
+                        list(core.LETTERS),
+                        index=None,
+                        format_func=lambda k, q=q: f"{k}. {q['options'][k]}",
+                        key=f"dr_{drill['id']}_{i}",
+                        label_visibility="collapsed",
+                    )
+                )
+            submitted = st.form_submit_button("Check all answers", type="primary")
+        if st.button("Cancel drill"):
+            st.session_state.drill = None
+            st.rerun()
+        if submitted:
+            drill["answers"] = picks
+            for q, pick in zip(qs, picks):
+                st.session_state.drill_history.append(
+                    {"ts": datetime.now().isoformat(timespec="seconds"), "topic": q["topic"],
+                     "question": q["question"], "correct": pick == q["answer"]}
+                )
+            st.rerun()
+        return
+
+    right = sum(1 for q, a in zip(qs, drill["answers"]) if a == q["answer"])
+    st.success(f"Score: {right}/{len(qs)} ({round(100 * right / len(qs))}%)")
+    for i, (q, pick) in enumerate(zip(qs, drill["answers"]), 1):
+        ok = pick == q["answer"]
+        with st.expander(f"{'✅' if ok else '❌'} {i}. {q['question']}", expanded=not ok):
+            st.markdown(f"Your answer: **{pick + '. ' + q['options'][pick] if pick else 'not answered'}**")
+            st.markdown(f"Correct answer: **{q['answer']}. {q['options'][q['answer']]}**")
+            if q["explanation"]:
+                st.info(q["explanation"])
+    if st.button("New drill", type="primary"):
+        st.session_state.drill = None
+        st.rerun()
+
+
+# ====================== 04 PROGRESS ======================
+def tab_progress():
+    st.subheader("Progress")
+    exam_h, drill_h = st.session_state.exam_history, st.session_state.drill_history
+    scored = [x["score"] for x in exam_h if x.get("score") is not None]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Exam tasks marked", len(scored), f"avg {sum(scored) / len(scored):.1f}/10" if scored else None)
+    drill_ok = sum(1 for x in drill_h if x.get("correct"))
+    c2.metric("Drill accuracy", f"{round(100 * drill_ok / len(drill_h))}%" if drill_h else "—")
+    c3.metric("Drill questions", len(drill_h))
+
+    rows = core.topic_summary(exam_h, drill_h)
+    if rows:
+        st.markdown("**By topic (weakest first)**")
+        st.dataframe(
+            pd.DataFrame(rows),
+            hide_index=True,
+            column_config={"Overall %": st.column_config.ProgressColumn("Overall %", min_value=0, max_value=100, format="%d%%")},
+        )
+        weak = [r["Topic"] for r in rows if r["Overall %"] < 60][:4]
+        if weak:
+            st.warning("Focus next on: " + ", ".join(weak))
+    else:
+        st.info("Complete exam tasks or drills to see your progress.")
+
+    st.divider()
+    st.markdown("**Backup & restore**")
+    st.caption("Progress lives in this browser session only. Download a backup to keep it.")
+    backup = {k: st.session_state[k] for k in ("study", "exam_history", "drill_history")}
+    st.download_button(
+        "Download progress backup",
+        data=json.dumps(backup, ensure_ascii=False, indent=1),
+        file_name=f"visper-progress-{datetime.now():%Y%m%d}.json",
+        mime="application/json",
+    )
+    uploaded = st.file_uploader("Restore from backup", type="json", key="restore_file")
+    if uploaded is not None and st.button("Restore (replaces current progress)"):
+        try:
+            data = core.validate_backup(json.load(uploaded))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            data = None
+        if data is None:
+            st.error("That file is not a valid Visper backup.")
         else:
-            st.info("A local `man` page is not available in this hosted environment. Showing a model-generated manual-style reference instead.")
-        with st.spinner("Preparing reference..."):
-            try:
-                reference = call_model(man_provider,
-                    f"Give a concise manual-page-style reference for Linux/RHEL 9 command or topic `{man_name}`. "
-                    "Include NAME, SYNOPSIS, DESCRIPTION, OPTIONS (only common accurate ones), EXAMPLES, and SEE ALSO. "
-                    "Distinguish general Linux from RHEL-specific behavior. Do not claim this is copied from the local man database.")
-                st.markdown("#### Manual-style explanation")
-                st.markdown(reference)
-            except Exception as exc:
-                st.error(f"Lookup failed: {exc}")
+            for key, value in data.items():
+                st.session_state[key] = value
+            st.success("Progress restored.")
+            st.rerun()
+    if (exam_h or drill_h) and st.button("Clear exam & drill history"):
+        st.session_state.exam_history, st.session_state.drill_history = [], []
+        st.rerun()
 
-with troubleshoot_tab:
-    st.subheader("Error & command troubleshooting")
-    st.caption("Paste the exact error and relevant command/output. Remove passwords, tokens, keys, and private data first.")
-    error_provider = st.selectbox("Model", ["Gemini", "OpenAI", "Compare both"], key="error_provider")
-    with st.form("error_form"):
-        error_text = st.text_area("Error message / command output", height=170, placeholder="Paste error text here...")
-        context_text = st.text_input("Context (optional)", placeholder="RHEL version, command run, what you expected")
-        error_submit = st.form_submit_button("Analyze error", use_container_width=True)
-    if error_submit and error_text.strip():
-        prompt = ("Troubleshoot this Linux/RHEL issue. Be concise. Explain likely meaning, likely causes, "
-                  "start with safe read-only diagnostic commands, explain what each checks, then suggest fixes "
-                  "only with risks and verification. Do not claim commands were run.\nContext: "
-                  + context_text + "\nError/output:\n" + error_text)
-        with st.spinner("Analyzing..."):
-            try:
-                if error_provider == "Compare both":
-                    answer = "### Gemini\n" + call_model("Gemini", prompt) + "\n\n---\n\n### OpenAI\n" + call_model("OpenAI", prompt)
-                else:
-                    answer = call_model(error_provider, prompt)
-                st.markdown(answer)
-            except Exception as exc:
-                st.error(f"Analysis failed: {exc}")
+
+# ====================== LAYOUT ======================
+t1, t2, t3, t4 = st.tabs(["01  STUDY & CODE", "02  RHCSA EXAM", "03  QUICK DRILL", "04  PROGRESS"])
+with t1:
+    tab_study()
+with t2:
+    tab_exam()
+with t3:
+    tab_drill()
+with t4:
+    tab_progress()
 
 st.divider()
-st.caption("Visper v4.0 · Study/practice assistant; not an official Red Hat exam platform.")
+st.caption(
+    f"Visper {core.APP_VERSION} · Study and practice tool; not an official Red Hat exam platform. "
+    "AI answers can be wrong: verify with man pages and official documentation."
+)
