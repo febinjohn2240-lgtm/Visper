@@ -64,7 +64,7 @@ with study_tab:
     st.subheader("Study & Code")
     st.caption("Ask about a command, concept, configuration, or troubleshooting task.")
     for m in st.session_state.study:
-        with st.chat_message(m["role"],avatar="🐧" if m["role"]=="assistant" else "›"): st.markdown(m["content"])
+        with st.chat_message(m["role"],avatar="🐧" if m["role"]=="assistant" else "👤"): st.markdown(m["content"])
     with st.form("study_form",clear_on_submit=True):
         question=st.text_area("Study request",placeholder="Example: Explain chmod with a RHEL 9 terminal example.",height=95)
         go=st.form_submit_button("Run study request",use_container_width=True)
