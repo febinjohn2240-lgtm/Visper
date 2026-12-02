@@ -217,6 +217,30 @@ textarea,input,[data-testid="stChatInput"] textarea {
 }
 [data-testid="stTabs"] button {color:#fff !important;}
 div[data-testid="stAlert"] {border-radius:12px;}
+
+/* Light, readable form controls */
+.stTextInput input,
+.stTextArea textarea,
+.stSelectbox div[data-baseweb="select"],
+.stNumberInput input {
+    background-color: #FFFFFF !important;
+    color: #202124 !important;
+    border: 1px solid #C9CDD4 !important;
+}
+
+/* Dropdown options */
+div[role="listbox"],
+div[role="option"] {
+    background-color: #FFFFFF !important;
+    color: #202124 !important;
+}
+
+/* Labels and general text */
+.stMarkdown,
+.stText,
+label {
+    color: #202124;
+}
 </style>
 """,
     unsafe_allow_html=True,
