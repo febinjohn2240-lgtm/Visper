@@ -100,6 +100,43 @@ textarea::placeholder {
 color: #bdbdbd !important;
 opacity: 1 !important;
 }
+/* Readable terminal-style code blocks */
+.stApp,
+[data-testid="stAppViewContainer"] {
+background: #000000 !important;
+color: #ffffff !important;
+}
+
+[data-testid="stCodeBlock"],
+[data-testid="stCodeBlock"] pre,
+[data-testid="stCodeBlock"] code {
+background: #000000 !important;
+color: #ffffff !important;
+}
+
+[data-testid="stCodeBlock"] pre {
+border: 1px solid #333333 !important;
+border-radius: 8px !important;
+padding: 16px !important;
+overflow-x: auto !important;
+}
+
+/* Keep ordinary text and assistant replies readable */
+.stMarkdown,
+.stMarkdown p,
+.stMarkdown li,
+.stChatMessage {
+color: #ffffff !important;
+}
+
+/* Study/exam text-entry areas */
+textarea,
+[data-testid="stTextArea"] textarea,
+[data-testid="stChatInput"] textarea {
+background: #000000 !important;
+color: #ffffff !important;
+caret-color: #ffffff !important;
+}
 
 </style>""",unsafe_allow_html=True)
 st.markdown(f'<div class="vishead"><div class="visname">🐧 VISPER / {APP_VERSION}</div><div class="vissub">RHEL 9 · Linux terminal mentor · RHCSA practice</div></div>',unsafe_allow_html=True)
