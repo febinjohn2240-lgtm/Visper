@@ -87,6 +87,23 @@ class GeminiLogicTests(unittest.TestCase):
         self.assertEqual(core.ask("k", "main", "backup", "p", "s"), "ok")
         self.assertEqual(used, ["main", "backup"])
 
+    def test_model_gone_detection_and_fallback(self):
+        msg = "404 NOT_FOUND. models/gemini-2.5-flash is no longer available to new users"
+        self.assertTrue(core.is_model_unavailable(msg))
+        self.assertFalse(core.is_transient(msg))
+        self.assertFalse(core.is_model_unavailable("503 UNAVAILABLE"))
+        used = []
+
+        def fake(api_key, model, prompt, system, json_mode=False, *a, **k):
+            used.append(model)
+            if model == "old":
+                raise core.GeminiError(msg, model_unavailable=True)
+            return "ok"
+
+        core.generate_text = fake
+        self.assertEqual(core.ask("k", "old", "new", "p", "s"), "ok")
+        self.assertEqual(used, ["old", "new"])
+
     def test_no_fallback_on_permanent(self):
         used = []
 
